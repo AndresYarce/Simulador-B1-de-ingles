@@ -1,0 +1,64 @@
+"""Response Node - Genera respuesta con memoria."""
+from app.domain.interfaces.llm_service import LLMServiceInterface
+from app.application.workflows.state import ConversationState
+from app.utils.logger import log
+
+async def generate_response(state: ConversationState, llm_service: LLMServiceInterface) -> ConversationState:
+    log.info("💬 Response Node - Generando respuesta...")
+    
+    messages = state.get("messages", [])
+    
+    # Extraer contenido de mensajes
+    def get_msg_content(msg):
+        if isinstance(msg, dict):
+            return msg.get("role", "user"), msg.get("content", "")
+        else:
+            role = "assistant" if hasattr(msg, "type") and msg.type == "ai" else "user"
+            content = msg.content if hasattr(msg, "content") else str(msg)
+            return role, content
+    
+    # Construir historial
+    history = []
+    for msg in messages[:-1]:
+        role, content = get_msg_content(msg)
+        history.append(f"{role}: {content}")
+    
+    history_str = "\n".join(history[-6:]) if history else "Primera interacción"
+    
+    # Mensaje actual
+    _, current_msg = get_msg_content(messages[-1]) if messages else ("user", "")
+    
+    # Info del lead
+    lead_info = []
+    if state.get("operation_type"): lead_info.append(f"Operación: {state['operation_type']}")
+    if state.get("budget_min"): lead_info.append(f"Presupuesto: ${state['budget_min']:,.0f}")
+    if state.get("preferred_zone"): lead_info.append(f"Zona: {state['preferred_zone']}")
+    lead_str = "\n".join(lead_info) if lead_info else "Sin información aún"
+    
+    prompt = f"""Eres un asistente inmobiliario en Pereira.
+
+HISTORIAL RECIENTE:
+{history_str}
+
+INFORMACIÓN DEL LEAD:
+{lead_str}
+
+MENSAJE ACTUAL: {current_msg}
+
+Responde de forma concisa (máximo 2 líneas). Si te preguntan qué busca el cliente, usa la información del lead."""
+    
+    # Llamar con el método correcto: generate_response
+    response = await llm_service.generate_response(
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.7
+    )
+    
+    response_text = response["content"]
+    tokens = state.get("tokens_used", 0) + response.get("tokens_used", 0)
+    cost = state.get("cost_usd", 0.0) + response.get("cost_usd", 0.0)
+    
+    updated_messages = messages + [{"role": "assistant", "content": response_text}]
+    
+    log.success(f"✅ Respuesta generada: '{response_text[:50]}...'")
+    
+    return {**state, "messages": updated_messages, "tokens_used": tokens, "cost_usd": cost}

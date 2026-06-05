@@ -1,0 +1,68 @@
+"""
+Database configuration.
+"""
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase
+from app.core.config import settings
+from app.utils.logger import log
+
+log.info("🔌 Usando conexión directa a Supabase")
+
+# Extraer project_ref de la URL
+supabase_url = settings.supabase_url
+project_ref = supabase_url.replace("https://", "").replace(".supabase.co", "")
+
+# Connection string de Supabase con asyncpg
+DATABASE_URL = f"postgresql+asyncpg://postgres.{project_ref}:{settings.supabase_db_password}@aws-0-us-east-1.pooler.supabase.com:6543/postgres"
+
+engine = create_async_engine(
+    DATABASE_URL,
+    echo=False,
+    future=True,
+    pool_size=10,
+    max_overflow=20,
+    pool_pre_ping=True,
+    pool_recycle=3600,
+    connect_args={
+        "server_settings": {
+            "application_name": "revforge-rlrs",
+            "jit": "off"
+        },
+        "command_timeout": 60,
+        "ssl": "require"
+    }
+)
+
+async_session_maker = async_sessionmaker(
+    engine,
+    class_=AsyncSession,
+    expire_on_commit=False
+)
+
+class Base(DeclarativeBase):
+    pass
+
+async def get_db():
+    """Dependency para obtener sesión de DB"""
+    async with async_session_maker() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()
+
+async def init_db():
+    """Inicializa tablas"""
+    log.info("📦 Inicializando base de datos...")
+    
+    from app.infrastructure.database.models import (
+        Tenant, Lead, Conversation, Message, MeteringLog
+    )
+    
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    
+    log.success("✅ Database tables created/verified")
